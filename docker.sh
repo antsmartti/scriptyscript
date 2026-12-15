@@ -1,4 +1,3 @@
-#UBUNTU
 #!/bin/sh
 
 # Set colors for pretty output
@@ -55,12 +54,76 @@ fi
 
 # ALPINE
 install_alpine() {
-    echo -e "${BLUE}Detected Alpine. Installing dependencies...${NC}"
-    apk update
-    apk add curl bash nano docker docker-compose git github-cli python3 py3-pip
-    rc-update add docker default
-    /etc/init.d/docker start
-    echo -e "${GREEN}Installation completed for Alpine.${NC}"
+    . /etc/os-release 2>/dev/null || true
+    echo -e "${BLUE}Detected Alpine ${VERSION_ID:-unknown}. Installing dependencies...${NC}"
+
+    if [ "$(id -u)" -eq 0 ]; then
+        SUDO=""
+    else
+        SUDO="sudo"
+    fi
+
+    # Docker, the Compose plugin and GitHub CLI all live in the community
+    # repository. Minimal/newer Alpine images sometimes only enable main.
+    if [ -f /etc/apk/repositories ] && ! grep -qE '^[[:space:]]*[^#].*/community' /etc/apk/repositories; then
+        base=$(grep -m1 -E '^[[:space:]]*[^#].*/main' /etc/apk/repositories | sed -E 's#/main.*$##')
+        if [ -z "$base" ]; then
+            ver="${VERSION_ID:-latest-stable}"
+            case "$ver" in
+                3.*) base="https://dl-cdn.alpinelinux.org/alpine/v$ver" ;;
+                *)   base="https://dl-cdn.alpinelinux.org/alpine/latest-stable" ;;
+            esac
+            echo "$base/main" | $SUDO tee -a /etc/apk/repositories > /dev/null
+        fi
+        echo -e "${BLUE}Enabling community repository: $base/community${NC}"
+        echo "$base/community" | $SUDO tee -a /etc/apk/repositories > /dev/null
+    fi
+
+    $SUDO apk update
+
+    # Since Alpine 3.18 the modern Compose package is docker-cli-compose.
+    # It installs the `docker compose` plugin and a /usr/bin/docker-compose
+    # compatibility symlink, so older helper scripts keep working too.
+    if ! $SUDO apk add --no-cache \
+        curl bash nano git docker docker-cli-compose github-cli python3 py3-pip; then
+        echo -e "${RED}Failed to install packages with apk${NC}"
+        exit 1
+    fi
+
+    # Keep the legacy `docker-compose` command available even if a future
+    # Alpine release stops shipping the compatibility symlink.
+    if ! command -v docker-compose > /dev/null 2>&1; then
+        plugin=$(find /usr/libexec/docker/cli-plugins /usr/local/lib/docker/cli-plugins \
+            -name docker-compose -type f 2>/dev/null | head -n 1)
+        if [ -n "$plugin" ]; then
+            $SUDO ln -sf "$plugin" /usr/bin/docker-compose
+            echo -e "${BLUE}Added docker-compose compatibility symlink${NC}"
+        fi
+    fi
+
+    # Enable and start the Docker service (OpenRC).
+    $SUDO rc-update add docker default > /dev/null 2>&1 || true
+    if ! $SUDO rc-service docker status > /dev/null 2>&1; then
+        if ! $SUDO rc-service docker start; then
+            echo -e "${RED}Failed to start the Docker service${NC}"
+            exit 1
+        fi
+    fi
+
+    # Verify that everything the scripts rely on is actually available.
+    echo -e "${BLUE}Verifying installation...${NC}"
+    for cmd in docker docker-compose gh git python3 pip3; do
+        if ! command -v "$cmd" > /dev/null 2>&1; then
+            echo -e "${RED}Missing command after install: $cmd${NC}"
+            exit 1
+        fi
+    done
+    docker --version
+    docker compose version || docker-compose version
+    gh --version | head -n 1
+
+    echo -e "${GREEN}Installation completed for Alpine ${VERSION_ID:-unknown}.${NC}"
+    echo -e "${BLUE}Use 'docker compose' (plugin); 'docker-compose' is kept as an alias.${NC}"
 }
 
 # Detect the OS
