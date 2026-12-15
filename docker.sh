@@ -79,12 +79,19 @@ install_alpine() {
         echo "$base/community" | $SUDO tee -a /etc/apk/repositories > /dev/null
     fi
 
-    $SUDO apk update
+    # Retry once: transient DNS errors are common on home connections.
+    if ! $SUDO apk update; then
+        echo -e "${BLUE}apk update failed; retrying once...${NC}"
+        if ! $SUDO apk update; then
+            echo -e "${RED}Failed to update apk indexes${NC}"
+            exit 1
+        fi
+    fi
 
     # Since Alpine 3.18 the modern Compose package is docker-cli-compose.
     # It installs the `docker compose` plugin and a /usr/bin/docker-compose
     # compatibility symlink, so older helper scripts keep working too.
-    if ! $SUDO apk add --no-cache \
+    if ! $SUDO apk add \
         curl bash nano git docker docker-cli-compose github-cli python3 py3-pip; then
         echo -e "${RED}Failed to install packages with apk${NC}"
         exit 1
